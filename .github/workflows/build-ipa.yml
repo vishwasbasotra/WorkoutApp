@@ -1,0 +1,55 @@
+name: Build unsigned IPA
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build without signing
+        run: |
+          xcodebuild -project WorkoutApp.xcodeproj -scheme WorkoutApp \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Package IPA
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$APP"
+          # Drop the Watch app and widgets: they make free-account signing much harder
+          rm -rf "$APP/Watch" "$APP/PlugIns"
+          # Ad-hoc sign so the sideloading tool can see that HealthKit is needed
+          cat > ent.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.developer.healthkit</key><true/>
+          </dict>
+          </plist>
+          EOF
+          if [ -d "$APP/Frameworks" ]; then
+            find "$APP/Frameworks" -mindepth 1 -maxdepth 1 -exec codesign -f -s - {} \;
+          fi
+          codesign -f -s - --entitlements ent.plist "$APP"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry Tensile-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tensile-unsigned-ipa
+          path: Tensile-unsigned.ipa
